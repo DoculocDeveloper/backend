@@ -118,6 +118,7 @@ model User {
   email        String   @unique
   passwordHash String
   role         UserRole
+  isActive     Boolean  @default(true)
 
   realEstateProfile RealEstateProfile?
 

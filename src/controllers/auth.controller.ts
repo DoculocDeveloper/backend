@@ -285,6 +285,7 @@ export class AuthController {
         email: true,
         passwordHash: true,
         role: true,
+        isActive: true,
         cpf: true,
         realEstateId: true,
         realEstateProfile: {
@@ -305,6 +306,14 @@ export class AuthController {
 
     if (!user) {
       throw new AppError(401, "Credenciais inválidas");
+    }
+
+    if (!user.isActive) {
+      throw new AppError(
+        403,
+        "Usuário inativo. Entre em contato com o administrador.",
+        "USER_INACTIVE",
+      );
     }
 
     const passwordMatches = await bcrypt.compare(

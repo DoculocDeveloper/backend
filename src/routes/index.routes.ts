@@ -8,6 +8,7 @@ import { creditRoutes } from "./credit.routes.js";
 import { systemRoutes } from "./system.routes.js";
 import { authRoutes } from "./auth.routes.js";
 import { reportRoutes } from "./report.routes.js";
+import { userRoutes } from "./user.routes.js";
 
 const routes = Router();
 
@@ -19,5 +20,6 @@ routes.use("/rental-applications", rentalApplicationRoutes);
 routes.use("/contracts", contractRoutes);
 routes.use("/webhooks", webhookRoutes);
 routes.use("/reports", reportRoutes);
+routes.use("/users", userRoutes);
 
 export { routes };
