@@ -12,6 +12,36 @@ export function evaluatePfTenant(
   const requestedExpense =
     input.rentValue + input.condominiumValue + input.feesValue;
 
+  if (oragoData?.noDataFound === true) {
+    const rawMessage =
+      typeof oragoData?.message === "string" && oragoData.message.trim()
+        ? oragoData.message.trim()
+        : "Não foram encontrados dados vinculados a este CPF na Órago (possível estrangeiro ou menor de idade).";
+
+    return {
+      status: "manual_review",
+      recommendation: "unknown",
+      requestedExpense,
+      housingExpense: {
+        min: null,
+        max: null,
+        raw: null,
+      },
+      reasons: [`Órago: ${rawMessage}. Disponível para análise manual.`],
+      metadata: {
+        decisionSource: "ORAGO_NO_DATA_MANUAL_REVIEW",
+        oragoDecision: {
+          status: "unknown",
+          source: "unknown",
+          resumeHtml: oragoData?.resume?.resume ?? null,
+          resumeText: rawMessage,
+        },
+        doculocRuleApplied: false,
+        noDataFound: true,
+      },
+    };
+  }
+
   const housingExpense = calculateHousingExpenseFromIncome(
     oragoData?.financial?.presumed_income ?? null,
   );

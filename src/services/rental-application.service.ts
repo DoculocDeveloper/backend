@@ -67,11 +67,26 @@ function mapRecommendationStatus(status: string): RecommendationStatus {
 function getInitialWorkflowStatus(
   decisionStatus: string,
   recommendationStatus?: string,
+  isNoDataFound?: boolean,
 ) {
   if (decisionStatus === "APPROVED") return "WAITING_CONTRACT_DATA";
   if (decisionStatus === "REJECTED") return "REJECTED";
   if (recommendationStatus === "RECOMMENDED") return "REJECTED";
+  if (isNoDataFound) return "REJECTED";
   return "CONSULTED";
+}
+
+function isOragoNoDataForDocumentError(message?: string | null) {
+  if (!message) return false;
+  const normalized = message
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase();
+
+  return (
+    normalized.includes("nao foram encontrados dados vinculados") ||
+    normalized.includes("menor de idade ou estrangeiro")
+  );
 }
 
 async function tryCollectOragoWithRetry(
@@ -105,6 +120,26 @@ async function tryCollectOragoWithRetry(
       }
 
       if (response?.error === true) {
+        if (isOragoNoDataForDocumentError(response?.message)) {
+          const message =
+            response?.message ??
+            "Não foram encontrados dados vinculados a este CPF na Órago.";
+          return {
+            status: response?.status ?? 200,
+            error: false,
+            ready: true,
+            message,
+            data: {
+              noDataFound: true,
+              message,
+              oragoError: true,
+              resume: {
+                resume: `<p>${message}</p>`,
+              },
+            },
+          };
+        }
+
         lastFatalError = new AppError(
           502,
           response?.message ?? "Erro retornado pela Órago ao coletar análise.",
@@ -358,6 +393,7 @@ export class RentalApplicationService {
     const workflowStatus = getInitialWorkflowStatus(
       automaticDecision,
       recommendation,
+      Boolean((decision.metadata as any)?.noDataFound),
     );
 
     const incomeRange = parseCurrencyRange(
