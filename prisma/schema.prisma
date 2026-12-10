@@ -67,6 +67,12 @@ enum ContractStatus {
   FAILED
 }
 
+enum ContractPayoutStatus {
+  PENDING
+  PAID
+  EXEMPT
+}
+
 enum ContractSignatureStatus {
   NOT_SENT
   ENVELOPE_CREATED
@@ -458,6 +464,16 @@ model Contract {
   signatureError      String?
   sentToSignatureAt   DateTime?
   signedAt            DateTime?
+
+  doculocPayoutStatus ContractPayoutStatus @default(PENDING)
+  doculocPayoutAmount Decimal?
+  doculocPayoutAt     DateTime?
+  doculocPayoutById   String?
+
+  partnerPayoutStatus ContractPayoutStatus @default(PENDING)
+  partnerPayoutAmount Decimal?
+  partnerPayoutAt     DateTime?
+  partnerPayoutById   String?
 
   signers       ContractSigner[]
   webhookEvents ClicksignWebhookEvent[]
