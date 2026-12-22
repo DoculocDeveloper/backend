@@ -683,24 +683,21 @@ export class ContractService {
     }
   }
 
-  async getSummary(params: {
-    month?: string;
+  private async resolveAllowedRequesterIds(params: {
     requesterId?: string;
     userId: string;
     userRole: UserRole;
     userRealEstateId?: string | null;
-  }) {
+  }): Promise<string[] | undefined> {
     const isAdmin =
       params.userRole === UserRole.ADMIN ||
       params.userRole === UserRole.ACCOUNT_EXECUTIVE;
 
-    let allowedRequesterIds: string[] | undefined;
-
     if (isAdmin) {
-      if (params.requesterId) {
-        allowedRequesterIds = [params.requesterId];
-      }
-    } else if (params.userRole === UserRole.SELLER) {
+      return params.requesterId ? [params.requesterId] : undefined;
+    }
+
+    if (params.userRole === UserRole.SELLER) {
       const links = await prisma.realEstateSeller.findMany({
         where: { sellerId: params.userId },
         select: { realEstateId: true },
@@ -709,20 +706,86 @@ export class ContractService {
       if (params.userRealEstateId && !ids.includes(params.userRealEstateId)) {
         ids.push(params.userRealEstateId);
       }
-      allowedRequesterIds = ids.length > 0 ? ids : ["none"];
-    } else {
-      allowedRequesterIds = [params.userId];
+      return ids.length > 0 ? ids : ["none"];
     }
 
+    return [params.userId];
+  }
+
+  private getMonthBoundaries(month?: string) {
     const now = new Date();
     const targetMonth =
-      params.month ??
+      month ??
       `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
     const [yearStr, monthStr] = targetMonth.split("-");
     const year = Number(yearStr);
     const monthIdx = Number(monthStr) - 1;
     const monthStart = new Date(Date.UTC(year, monthIdx, 1, 0, 0, 0, 0));
     const monthEnd = new Date(Date.UTC(year, monthIdx + 1, 0, 23, 59, 59, 999));
+    return { targetMonth, monthStart, monthEnd };
+  }
+
+  private classifyApplicationForSummary(
+    app: {
+      status: string;
+      previousStatus: string | null;
+      adminDecision: string | null;
+      createdAt: Date;
+      contract: {
+        signatureStatus: string;
+        signedAt: Date | null;
+        generatedAt: Date | null;
+      } | null;
+    },
+    monthStart: Date,
+    monthEnd: Date,
+  ) {
+    const isActiveSigned =
+      (app.status === "CONTRACT_GENERATED" ||
+        (app.status === "WAITING_REAL_ESTATE_RETURN" &&
+          app.previousStatus === "CONTRACT_GENERATED")) &&
+      app.contract?.signatureStatus === "SIGNED";
+
+    const isRejected =
+      app.status === "REJECTED" ||
+      app.status === "ADMIN_REJECTED" ||
+      app.adminDecision === "REJECTED";
+
+    const isApprovedNotSigned =
+      !isActiveSigned &&
+      !isRejected &&
+      app.status !== "CANCELLED" &&
+      app.status !== "CONTRACT_DECLINED" &&
+      app.status !== "CONSULTED" &&
+      app.status !== "CONTESTED" &&
+      app.contract?.signatureStatus !== "REFUSED" &&
+      app.contract?.signatureStatus !== "CANCELLED";
+
+    const refDate =
+      app.contract?.signedAt ?? app.contract?.generatedAt ?? app.createdAt;
+    const isActiveInMonth =
+      isActiveSigned && refDate >= monthStart && refDate <= monthEnd;
+
+    return {
+      isActiveSigned,
+      isActiveInMonth,
+      isApprovedNotSigned,
+      isRejected,
+      refDate,
+    };
+  }
+
+  async getSummary(params: {
+    month?: string;
+    requesterId?: string;
+    userId: string;
+    userRole: UserRole;
+    userRealEstateId?: string | null;
+  }) {
+    const allowedRequesterIds = await this.resolveAllowedRequesterIds(params);
+    const { targetMonth, monthStart, monthEnd } = this.getMonthBoundaries(
+      params.month,
+    );
 
     const where: Prisma.RentalApplicationWhereInput = {
       ...(allowedRequesterIds
@@ -792,34 +855,18 @@ export class ContractService {
         rejected: 0,
       };
 
-      const isActiveSigned =
-        (app.status === "CONTRACT_GENERATED" ||
-          (app.status === "WAITING_REAL_ESTATE_RETURN" &&
-            app.previousStatus === "CONTRACT_GENERATED")) &&
-        app.contract?.signatureStatus === "SIGNED";
-
-      const isRejected =
-        app.status === "REJECTED" ||
-        app.status === "ADMIN_REJECTED" ||
-        app.adminDecision === "REJECTED";
-
-      const isApprovedNotSigned =
-        !isActiveSigned &&
-        !isRejected &&
-        app.status !== "CANCELLED" &&
-        app.status !== "CONTRACT_DECLINED" &&
-        app.status !== "CONSULTED" &&
-        app.status !== "CONTESTED" &&
-        app.contract?.signatureStatus !== "REFUSED" &&
-        app.contract?.signatureStatus !== "CANCELLED";
+      const {
+        isActiveSigned,
+        isActiveInMonth,
+        isApprovedNotSigned,
+        isRejected,
+      } = this.classifyApplicationForSummary(app, monthStart, monthEnd);
 
       if (isActiveSigned) {
         activeConsolidated += 1;
         clientEntry.activeConsolidated += 1;
 
-        const refDate =
-          app.contract?.signedAt ?? app.contract?.generatedAt ?? app.createdAt;
-        if (refDate >= monthStart && refDate <= monthEnd) {
+        if (isActiveInMonth) {
           activeMonth += 1;
           clientEntry.activeMonth += 1;
         }
@@ -854,5 +901,117 @@ export class ContractService {
       },
       byClient,
     };
+  }
+
+  async getSummaryDetails(params: {
+    category:
+      | "ACTIVE_MONTH"
+      | "ACTIVE_CONSOLIDATED"
+      | "APPROVED_NOT_SIGNED"
+      | "REJECTED";
+    month?: string;
+    requesterId?: string;
+    userId: string;
+    userRole: UserRole;
+    userRealEstateId?: string | null;
+  }) {
+    const allowedRequesterIds = await this.resolveAllowedRequesterIds(params);
+    const { monthStart, monthEnd } = this.getMonthBoundaries(params.month);
+
+    const where: Prisma.RentalApplicationWhereInput = {
+      ...(allowedRequesterIds
+        ? { requesterId: { in: allowedRequesterIds } }
+        : {}),
+    };
+
+    const applications = await prisma.rentalApplication.findMany({
+      where,
+      orderBy: { createdAt: "desc" },
+      select: {
+        id: true,
+        document: true,
+        documentType: true,
+        tenantName: true,
+        status: true,
+        previousStatus: true,
+        adminDecision: true,
+        requesterId: true,
+        rentValue: true,
+        condominiumValue: true,
+        feesValue: true,
+        requestedExpense: true,
+        createdAt: true,
+        requester: {
+          select: {
+            id: true,
+            name: true,
+            realEstateProfile: {
+              select: {
+                name: true,
+              },
+            },
+          },
+        },
+        contract: {
+          select: {
+            id: true,
+            signatureStatus: true,
+            signedAt: true,
+            generatedAt: true,
+          },
+        },
+      },
+    });
+
+    const items = applications
+      .map((app) => {
+        const classification = this.classifyApplicationForSummary(
+          app,
+          monthStart,
+          monthEnd,
+        );
+        const matches =
+          (params.category === "ACTIVE_MONTH" &&
+            classification.isActiveInMonth) ||
+          (params.category === "ACTIVE_CONSOLIDATED" &&
+            classification.isActiveSigned) ||
+          (params.category === "APPROVED_NOT_SIGNED" &&
+            classification.isApprovedNotSigned) ||
+          (params.category === "REJECTED" && classification.isRejected);
+
+        if (!matches) return null;
+
+        const packageSum =
+          toNumber(app.rentValue) +
+          toNumber(app.condominiumValue) +
+          toNumber(app.feesValue);
+        const packageValue =
+          packageSum > 0 ? packageSum : toNumber(app.requestedExpense);
+
+        return {
+          applicationId: app.id,
+          contractId: app.contract?.id ?? null,
+          tenantName: app.tenantName || "Locatário",
+          document: app.document,
+          documentType: app.documentType,
+          requesterId: app.requesterId,
+          requesterName:
+            app.requester?.realEstateProfile?.name ||
+            app.requester?.name ||
+            "Imobiliária",
+          status: app.status,
+          signatureStatus: app.contract?.signatureStatus ?? null,
+          packageValue: Number(packageValue.toFixed(2)),
+          referenceDate: classification.refDate.toISOString(),
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null)
+      .sort(
+        (a, b) =>
+          new Date(b.referenceDate).getTime() -
+          new Date(a.referenceDate).getTime(),
+      );
+
+    return { items };
   }
 }

@@ -30,6 +30,17 @@ contractRoutes.get(
   asyncHandler(contractController.summary.bind(contractController)),
 );
 
+contractRoutes.get(
+  "/summary/details",
+  authorize(
+    UserRole.ADMIN,
+    UserRole.REAL_ESTATE,
+    UserRole.ACCOUNT_EXECUTIVE,
+    UserRole.SELLER,
+  ),
+  asyncHandler(contractController.summaryDetails.bind(contractController)),
+);
+
 contractRoutes.post(
   "/applications/:applicationId/generate",
   authorize(UserRole.ADMIN),

@@ -32,11 +32,40 @@ const summaryQuerySchema = z.object({
   requesterId: z.string().uuid().optional(),
 });
 
+const summaryDetailsQuerySchema = z.object({
+  category: z.enum([
+    "ACTIVE_MONTH",
+    "ACTIVE_CONSOLIDATED",
+    "APPROVED_NOT_SIGNED",
+    "REJECTED",
+  ]),
+  month: z
+    .string()
+    .regex(/^\d{4}-\d{2}$/, "Mês inválido (use YYYY-MM)")
+    .optional(),
+  requesterId: z.string().uuid().optional(),
+});
+
 export class ContractController {
   async summary(request: Request, response: Response) {
     const query = summaryQuerySchema.parse(request.query);
 
     const data = await contractService.getSummary({
+      month: query.month,
+      requesterId: query.requesterId,
+      userId: request.user!.id,
+      userRole: request.user!.role as UserRole,
+      userRealEstateId: request.user!.realEstateId,
+    });
+
+    return response.json(data);
+  }
+
+  async summaryDetails(request: Request, response: Response) {
+    const query = summaryDetailsQuerySchema.parse(request.query);
+
+    const data = await contractService.getSummaryDetails({
+      category: query.category,
       month: query.month,
       requesterId: query.requesterId,
       userId: request.user!.id,
