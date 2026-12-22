@@ -10,6 +10,7 @@ import { ClicksignClient } from "../services/clicksign-client.js";
 
 // Errors
 import { AppError } from "../middlewares/error-handler.js";
+import { UserRole } from "../domain/roles.js";
 
 const contractService = new ContractService();
 const storageService = new StorageService();
@@ -23,7 +24,28 @@ const contractParamsSchema = z.object({
   id: z.string().uuid(),
 });
 
+const summaryQuerySchema = z.object({
+  month: z
+    .string()
+    .regex(/^\d{4}-\d{2}$/, "Mês inválido (use YYYY-MM)")
+    .optional(),
+  requesterId: z.string().uuid().optional(),
+});
+
 export class ContractController {
+  async summary(request: Request, response: Response) {
+    const query = summaryQuerySchema.parse(request.query);
+
+    const data = await contractService.getSummary({
+      month: query.month,
+      requesterId: query.requesterId,
+      userId: request.user!.id,
+      userRole: request.user!.role as UserRole,
+      userRealEstateId: request.user!.realEstateId,
+    });
+
+    return response.json(data);
+  }
   async generate(request: Request, response: Response) {
     const params = applicationParamsSchema.parse(request.params);
 
@@ -429,4 +451,4 @@ function extractSignedUrlFromAny(obj: any, depth = 0): string | null {
 
     return response.json({ url: signedUrl });
   }
-}
+}

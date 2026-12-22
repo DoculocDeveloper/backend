@@ -19,6 +19,17 @@ const signatureController = new SignatureController();
 
 contractRoutes.use(ensureAuthenticated);
 
+contractRoutes.get(
+  "/summary",
+  authorize(
+    UserRole.ADMIN,
+    UserRole.REAL_ESTATE,
+    UserRole.ACCOUNT_EXECUTIVE,
+    UserRole.SELLER,
+  ),
+  asyncHandler(contractController.summary.bind(contractController)),
+);
+
 contractRoutes.post(
   "/applications/:applicationId/generate",
   authorize(UserRole.ADMIN),

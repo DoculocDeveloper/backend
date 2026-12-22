@@ -10,6 +10,8 @@ import { AppError } from "../middlewares/error-handler.js";
 
 // Types
 import { env } from "../config/env.js";
+import { UserRole } from "../domain/roles.js";
+import type { Prisma } from "@prisma/client";
 
 // Services
 import { StorageService } from "./storage.service.js";
@@ -679,5 +681,178 @@ export class ContractService {
       console.error("[SYNC_CONTRACT_ON_DOWNLOAD_ERROR]", error);
       return contract;
     }
+  }
+
+  async getSummary(params: {
+    month?: string;
+    requesterId?: string;
+    userId: string;
+    userRole: UserRole;
+    userRealEstateId?: string | null;
+  }) {
+    const isAdmin =
+      params.userRole === UserRole.ADMIN ||
+      params.userRole === UserRole.ACCOUNT_EXECUTIVE;
+
+    let allowedRequesterIds: string[] | undefined;
+
+    if (isAdmin) {
+      if (params.requesterId) {
+        allowedRequesterIds = [params.requesterId];
+      }
+    } else if (params.userRole === UserRole.SELLER) {
+      const links = await prisma.realEstateSeller.findMany({
+        where: { sellerId: params.userId },
+        select: { realEstateId: true },
+      });
+      const ids = links.map((l) => l.realEstateId);
+      if (params.userRealEstateId && !ids.includes(params.userRealEstateId)) {
+        ids.push(params.userRealEstateId);
+      }
+      allowedRequesterIds = ids.length > 0 ? ids : ["none"];
+    } else {
+      allowedRequesterIds = [params.userId];
+    }
+
+    const now = new Date();
+    const targetMonth =
+      params.month ??
+      `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    const [yearStr, monthStr] = targetMonth.split("-");
+    const year = Number(yearStr);
+    const monthIdx = Number(monthStr) - 1;
+    const monthStart = new Date(Date.UTC(year, monthIdx, 1, 0, 0, 0, 0));
+    const monthEnd = new Date(Date.UTC(year, monthIdx + 1, 0, 23, 59, 59, 999));
+
+    const where: Prisma.RentalApplicationWhereInput = {
+      ...(allowedRequesterIds
+        ? { requesterId: { in: allowedRequesterIds } }
+        : {}),
+    };
+
+    const applications = await prisma.rentalApplication.findMany({
+      where,
+      select: {
+        id: true,
+        status: true,
+        previousStatus: true,
+        adminDecision: true,
+        requesterId: true,
+        createdAt: true,
+        requester: {
+          select: {
+            id: true,
+            name: true,
+            realEstateProfile: {
+              select: {
+                name: true,
+              },
+            },
+          },
+        },
+        contract: {
+          select: {
+            signatureStatus: true,
+            signedAt: true,
+            generatedAt: true,
+          },
+        },
+      },
+    });
+
+    let activeMonth = 0;
+    let activeConsolidated = 0;
+    let approvedNotSigned = 0;
+    let rejected = 0;
+
+    const clientMap = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        activeMonth: number;
+        activeConsolidated: number;
+        approvedNotSigned: number;
+        rejected: number;
+      }
+    >();
+
+    for (const app of applications) {
+      const clientName =
+        app.requester?.realEstateProfile?.name ||
+        app.requester?.name ||
+        "Imobiliária";
+
+      const clientEntry = clientMap.get(app.requesterId) ?? {
+        id: app.requesterId,
+        name: clientName,
+        activeMonth: 0,
+        activeConsolidated: 0,
+        approvedNotSigned: 0,
+        rejected: 0,
+      };
+
+      const isActiveSigned =
+        (app.status === "CONTRACT_GENERATED" ||
+          (app.status === "WAITING_REAL_ESTATE_RETURN" &&
+            app.previousStatus === "CONTRACT_GENERATED")) &&
+        app.contract?.signatureStatus === "SIGNED";
+
+      const isRejected =
+        app.status === "REJECTED" ||
+        app.status === "ADMIN_REJECTED" ||
+        app.adminDecision === "REJECTED";
+
+      const isApprovedNotSigned =
+        !isActiveSigned &&
+        !isRejected &&
+        app.status !== "CANCELLED" &&
+        app.status !== "CONTRACT_DECLINED" &&
+        app.status !== "CONSULTED" &&
+        app.status !== "CONTESTED" &&
+        app.contract?.signatureStatus !== "REFUSED" &&
+        app.contract?.signatureStatus !== "CANCELLED";
+
+      if (isActiveSigned) {
+        activeConsolidated += 1;
+        clientEntry.activeConsolidated += 1;
+
+        const refDate =
+          app.contract?.signedAt ?? app.contract?.generatedAt ?? app.createdAt;
+        if (refDate >= monthStart && refDate <= monthEnd) {
+          activeMonth += 1;
+          clientEntry.activeMonth += 1;
+        }
+      } else if (isApprovedNotSigned) {
+        approvedNotSigned += 1;
+        clientEntry.approvedNotSigned += 1;
+      } else if (isRejected) {
+        rejected += 1;
+        clientEntry.rejected += 1;
+      }
+
+      clientMap.set(app.requesterId, clientEntry);
+    }
+
+    const byClient = Array.from(clientMap.values()).sort((a, b) => {
+      if (b.activeConsolidated !== a.activeConsolidated) {
+        return b.activeConsolidated - a.activeConsolidated;
+      }
+      if (b.approvedNotSigned !== a.approvedNotSigned) {
+        return b.approvedNotSigned - a.approvedNotSigned;
+      }
+      return a.name.localeCompare(b.name, "pt-BR");
+    });
+
+    return {
+      month: targetMonth,
+      totals: {
+        activeMonth,
+        activeConsolidated,
+        approvedNotSigned,
+        rejected,
+      },
+      byClient,
+    };
   }
 }
