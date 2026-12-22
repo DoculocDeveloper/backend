@@ -891,6 +891,86 @@ export class ContractService {
       return a.name.localeCompare(b.name, "pt-BR");
     });
 
+    // Série mensal (últimos 12 meses até targetMonth) para gráfico de barras empilhadas
+    const [tYear, tMonth] = targetMonth.split("-").map(Number);
+    const monthNames = [
+      "jan",
+      "fev",
+      "mar",
+      "abr",
+      "mai",
+      "jun",
+      "jul",
+      "ago",
+      "set",
+      "out",
+      "nov",
+      "dez",
+    ];
+    const monthlySeriesMap = new Map<
+      string,
+      {
+        month: string;
+        label: string;
+        generated: number;
+        active: number;
+        notSigned: number;
+        declined: number;
+      }
+    >();
+
+    for (let i = 11; i >= 0; i -= 1) {
+      const d = new Date(Date.UTC(tYear, tMonth - 1 - i, 1));
+      const key = `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+      const label = `${monthNames[d.getUTCMonth()]}/${String(d.getUTCFullYear()).slice(-2)}`;
+      monthlySeriesMap.set(key, {
+        month: key,
+        label,
+        generated: 0,
+        active: 0,
+        notSigned: 0,
+        declined: 0,
+      });
+    }
+
+    for (const app of applications) {
+      const hasGeneratedContract =
+        Boolean(app.contract) ||
+        app.status === "CONTRACT_GENERATED" ||
+        app.status === "CONTRACT_DECLINED" ||
+        (app.status === "WAITING_REAL_ESTATE_RETURN" &&
+          app.previousStatus === "CONTRACT_GENERATED");
+
+      if (!hasGeneratedContract) continue;
+
+      const genDate = app.contract?.generatedAt ?? app.createdAt;
+      const genKey = `${genDate.getUTCFullYear()}-${String(genDate.getUTCMonth() + 1).padStart(2, "0")}`;
+      const bucket = monthlySeriesMap.get(genKey);
+      if (!bucket) continue;
+
+      const isActive =
+        (app.status === "CONTRACT_GENERATED" ||
+          (app.status === "WAITING_REAL_ESTATE_RETURN" &&
+            app.previousStatus === "CONTRACT_GENERATED")) &&
+        app.contract?.signatureStatus === "SIGNED";
+
+      const isDeclined =
+        app.status === "CONTRACT_DECLINED" ||
+        app.contract?.signatureStatus === "REFUSED" ||
+        app.contract?.signatureStatus === "CANCELLED";
+
+      bucket.generated += 1;
+      if (isActive) {
+        bucket.active += 1;
+      } else if (isDeclined) {
+        bucket.declined += 1;
+      } else {
+        bucket.notSigned += 1;
+      }
+    }
+
+    const monthlySeries = Array.from(monthlySeriesMap.values());
+
     return {
       month: targetMonth,
       totals: {
@@ -900,6 +980,7 @@ export class ContractService {
         rejected,
       },
       byClient,
+      monthlySeries,
     };
   }
 
